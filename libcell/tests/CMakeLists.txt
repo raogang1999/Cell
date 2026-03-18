@@ -21,3 +21,8 @@ target_link_libraries(test_seccomp PRIVATE cell)
 add_executable(test_state_machine test_state_machine.cpp)
 target_link_libraries(test_state_machine PRIVATE cell)
 add_test(NAME test_state_machine COMMAND test_state_machine)
+
+# ---- Pool + ResourceUsage 测试（部分需要 sudo）----
+add_executable(test_pool_resource test_pool_resource.cpp)
+target_link_libraries(test_pool_resource PRIVATE cell)
+add_test(NAME test_pool_resource COMMAND test_pool_resource)
