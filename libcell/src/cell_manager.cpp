@@ -1,6 +1,7 @@
 #include <cell/cell.hpp>
 #include <cell/errors.hpp>
 
+#include "cgroup_manager.hpp"
 #include "cell_executor.hpp"
 #include "cell_state.hpp"
 #include "log.hpp"
@@ -23,8 +24,15 @@ struct CellManager::Impl {
     std::unordered_map<std::string, detail::Cell> cells;
     mutable std::shared_mutex cells_mutex; // §9: 读多写少
     std::atomic<uint64_t> id_counter{0};   // §9: relaxed 递增
+    std::unique_ptr<detail::CgroupManager> cgroup_mgr;
 
-    explicit Impl(Options opts) : opts(std::move(opts)) {}
+    explicit Impl(Options opts) : opts(std::move(opts)) {
+        // 如果配置了 cgroup_root，初始化 CgroupManager
+        if (!this->opts.cgroup_root.empty()) {
+            cgroup_mgr = std::make_unique<detail::CgroupManager>(
+                this->opts.cgroup_root, this->opts.detect_cgroup_version);
+        }
+    }
 
     std::string generate_id() {
         uint64_t seq = id_counter.fetch_add(1, std::memory_order_relaxed);
@@ -40,8 +48,9 @@ CellManager::CellManager() : CellManager(Options{}) {}
 
 CellManager::CellManager(Options opts)
     : impl_(std::make_unique<Impl>(std::move(opts))) {
-    CELL_LOG_INFO("CellManager created, rootfs='%s', pool_size=%zu",
-                  impl_->opts.rootfs_path.c_str(), impl_->opts.pool_size);
+    CELL_LOG_INFO("CellManager created, rootfs='%s', pool_size=%zu, cgroup='%s'",
+                  impl_->opts.rootfs_path.c_str(), impl_->opts.pool_size,
+                  impl_->opts.cgroup_root.c_str());
 }
 
 CellManager::~CellManager() {
@@ -108,7 +117,8 @@ ExecResult CellManager::exec(const std::string& cell_id,
     }
 
     ExecResult result = detail::CellExecutor::run(
-        cell_id, *config_ptr, impl_->opts.rootfs_path, command, args, timeout);
+        cell_id, *config_ptr, impl_->opts.rootfs_path, command, args, timeout,
+        impl_->cgroup_mgr ? &impl_->cgroup_mgr->backend() : nullptr);
 
     // 更新状态为 Exited
     {
@@ -129,7 +139,9 @@ void CellManager::freeze(const std::string& cell_id) {
         throw CellNotFoundError(cell_id);
     }
     it->second.transition_to(CellState::Frozen);
-    // Phase 2: CgroupManager::freeze()
+    if (impl_->cgroup_mgr) {
+        impl_->cgroup_mgr->backend().freeze(cell_id);
+    }
 }
 
 void CellManager::unfreeze(const std::string& cell_id) {
@@ -139,7 +151,9 @@ void CellManager::unfreeze(const std::string& cell_id) {
         throw CellNotFoundError(cell_id);
     }
     it->second.transition_to(CellState::Running);
-    // Phase 2: CgroupManager::unfreeze()
+    if (impl_->cgroup_mgr) {
+        impl_->cgroup_mgr->backend().unfreeze(cell_id);
+    }
 }
 
 void CellManager::destroy(const std::string& cell_id) {

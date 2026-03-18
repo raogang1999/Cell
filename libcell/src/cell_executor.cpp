@@ -1,4 +1,6 @@
 #include "cell_executor.hpp"
+#include "cgroup_manager.hpp"
+#include "guards.hpp"
 #include "log.hpp"
 #include "mount_manager.hpp"
 #include "namespace_manager.hpp"
@@ -80,7 +82,9 @@ int CellExecutor::child_entry(const std::string& cell_id,
 ExecResult CellExecutor::wait_for_child(pid_t child_pid,
                                         std::chrono::milliseconds timeout,
                                         int stdout_read_fd,
-                                        int stderr_read_fd) {
+                                        int stderr_read_fd,
+                                        CgroupBackend* cgroup,
+                                        const std::string& cell_id) {
     ExecResult result;
     auto start = std::chrono::steady_clock::now();
 
@@ -152,6 +156,11 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
         std::chrono::duration_cast<std::chrono::microseconds>(end - start)
             .count();
 
+    // 读取 cgroup 资源使用情况
+    if (cgroup && !cell_id.empty()) {
+        result.usage.peak_memory_bytes = cgroup->current_memory(cell_id);
+    }
+
     if (timed_out) {
         result.reason = ExitReason::TimeoutKilled;
         result.exit_code = -1;
@@ -159,6 +168,12 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
         result.exit_code = WEXITSTATUS(status);
         if (result.exit_code == 127) {
             result.reason = ExitReason::ExecFailed;
+        } else if (cgroup && !cell_id.empty() &&
+                   cgroup->oom_occurred(cell_id)) {
+            // 子进程被 OOM kill，但 shell 正常退出（exit code 137 = 128+SIGKILL）
+            result.reason = ExitReason::OOMKilled;
+            CELL_LOG_INFO("cell %s killed by OOM (exit=%d)",
+                          cell_id.c_str(), result.exit_code);
         } else {
             result.reason = ExitReason::Normal;
         }
@@ -166,8 +181,14 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
         result.exit_code = -1;
         int sig = WTERMSIG(status);
         if (sig == SIGKILL) {
-            // 可能是 OOM 或超时（Phase 2 会区分得更准确）
-            result.reason = ExitReason::SignalKilled;
+            // 检查是否是 OOM kill
+            if (cgroup && !cell_id.empty() &&
+                cgroup->oom_occurred(cell_id)) {
+                result.reason = ExitReason::OOMKilled;
+                CELL_LOG_INFO("cell %s killed by OOM", cell_id.c_str());
+            } else {
+                result.reason = ExitReason::SignalKilled;
+            }
         } else if (sig == SIGSYS) {
             result.reason = ExitReason::SeccompKilled;
         } else {
@@ -183,7 +204,8 @@ ExecResult CellExecutor::run(const std::string& cell_id,
                              const std::string& rootfs_path,
                              const std::string& command,
                              const std::vector<std::string>& args,
-                             std::chrono::milliseconds timeout) {
+                             std::chrono::milliseconds timeout,
+                             CgroupBackend* cgroup) {
     CELL_LOG_INFO("exec in cell %s: %s", cell_id.c_str(), command.c_str());
 
     // 创建 stdout/stderr 管道
@@ -206,12 +228,39 @@ ExecResult CellExecutor::run(const std::string& cell_id,
         // CLONE_NEWNET 在 Phase 3 NetworkManager 实现后加入
     }
 
+    // 同步管道：父进程完成 cgroup 设置后通知子进程开始执行
+    // 解决竞态：子进程必须在被加入 cgroup 之后才开始 execvp
+    int sync_pipe[2] = {-1, -1};
+    bool need_cgroup_sync = false;
+    if (cgroup) {
+        const auto& limits = config.get_resources();
+        need_cgroup_sync = limits.memory_bytes > 0 ||
+                           limits.max_pids > 0 || limits.cpu_percent > 0;
+    }
+    if (need_cgroup_sync) {
+        if (pipe(sync_pipe) < 0) {
+            close(stdout_pipe[0]); close(stdout_pipe[1]);
+            close(stderr_pipe[0]); close(stderr_pipe[1]);
+            throw CellCreateError(cell_id,
+                "sync pipe() failed: " + std::string(strerror(errno)));
+        }
+    }
+
     // 创建隔离子进程
     pid_t child = NamespaceManager::create_isolated_process(
         [&]() {
             // 关闭管道读端
             close(stdout_pipe[0]);
             close(stderr_pipe[0]);
+
+            // 如果需要 cgroup 同步，等待父进程完成设置
+            if (need_cgroup_sync) {
+                close(sync_pipe[1]); // 关闭写端
+                char buf;
+                // 阻塞读：父进程写入一个字节表示 cgroup 就绪
+                read(sync_pipe[0], &buf, 1);
+                close(sync_pipe[0]);
+            }
 
             return child_entry(cell_id, config, rootfs_path, command, args,
                                stdout_pipe[1], stderr_pipe[1]);
@@ -222,8 +271,34 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     close(stdout_pipe[1]);
     close(stderr_pipe[1]);
 
+    // cgroup：设置资源限制 + 将子进程加入
+    if (need_cgroup_sync) {
+        close(sync_pipe[0]); // 父进程关闭读端
+        cgroup->create(cell_id);
+        cgroup->set_limits(cell_id, config.get_resources());
+        cgroup->attach_process(cell_id, child);
+        // 通知子进程：cgroup 就绪，可以开始执行
+        char go = 'G';
+        write(sync_pipe[1], &go, 1);
+        close(sync_pipe[1]);
+    }
+
     // 等待子进程完成
-    return wait_for_child(child, timeout, stdout_pipe[0], stderr_pipe[0]);
+    auto result =
+        wait_for_child(child, timeout, stdout_pipe[0], stderr_pipe[0],
+                       cgroup, cell_id);
+
+    // cgroup 清理（如果创建了的话）
+    if (need_cgroup_sync) {
+        try {
+            cgroup->destroy(cell_id);
+        } catch (...) {
+            CELL_LOG_WARN("cgroup cleanup failed for %s",
+                          cell_id.c_str());
+        }
+    }
+
+    return result;
 }
 
 } // namespace cell::detail

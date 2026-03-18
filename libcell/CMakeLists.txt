@@ -22,6 +22,7 @@ target_sources(cell PRIVATE
     src/log.cpp
     src/namespace_manager.cpp
     src/mount_manager.cpp
+    src/cgroup_manager.cpp
     src/cell_state.cpp
     src/cell_executor.cpp
     src/cell_manager.cpp
