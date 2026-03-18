@@ -1,5 +1,5 @@
 /// @file mount_manager.hpp
-/// @brief 文件系统隔离 — bind mount + pivot_root
+/// @brief 文件系统隔离 — bind mount + pivot_root + OverlayFS
 #pragma once
 
 #include <cell/config.hpp>
@@ -22,6 +22,21 @@ class MountManager {
 
     /// 路径清理：防止路径穿越攻击
     static std::string sanitize_path(const std::string& path);
+
+    /// 设置 OverlayFS rootfs
+    /// @param lower_dir  只读基础层
+    /// @param upper_dir  可写层（每容器独立）
+    /// @param work_dir   OverlayFS 工作目录
+    /// @param merged_dir 合并后的挂载点
+    static void setup_overlay(const std::string& lower_dir,
+                              const std::string& upper_dir,
+                              const std::string& work_dir,
+                              const std::string& merged_dir);
+
+    /// 清理 OverlayFS（unmount + 删除 upper/work）
+    static void cleanup_overlay(const std::string& merged_dir,
+                                const std::string& upper_dir,
+                                const std::string& work_dir);
 
   private:
     /// pivot_root 切换根文件系统

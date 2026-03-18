@@ -168,4 +168,56 @@ void MountManager::setup_rootfs(const std::string& rootfs_path,
     }
 }
 
+void MountManager::setup_overlay(const std::string& lower_dir,
+                                 const std::string& upper_dir,
+                                 const std::string& work_dir,
+                                 const std::string& merged_dir) {
+    CELL_LOG_INFO("setup overlay: lower=%s upper=%s merged=%s",
+                  lower_dir.c_str(), upper_dir.c_str(), merged_dir.c_str());
+
+    // 创建所需目录
+    std::error_code ec;
+    fs::create_directories(upper_dir, ec);
+    fs::create_directories(work_dir, ec);
+    fs::create_directories(merged_dir, ec);
+
+    // mount -t overlay overlay -o lowerdir=...,upperdir=...,workdir=... merged
+    std::string opts = "lowerdir=" + lower_dir +
+                       ",upperdir=" + upper_dir +
+                       ",workdir=" + work_dir;
+
+    if (mount("overlay", merged_dir.c_str(), "overlay", 0,
+              opts.c_str()) < 0) {
+        throw CellCreateError(
+            "", "overlay mount failed: " + std::string(strerror(errno)));
+    }
+
+    CELL_LOG_INFO("overlay mounted at %s", merged_dir.c_str());
+}
+
+void MountManager::cleanup_overlay(const std::string& merged_dir,
+                                   const std::string& upper_dir,
+                                   const std::string& work_dir) {
+    // unmount overlay
+    if (umount2(merged_dir.c_str(), MNT_DETACH) < 0) {
+        CELL_LOG_WARN("overlay umount %s failed: %s", merged_dir.c_str(),
+                      strerror(errno));
+    }
+
+    // 删除 upper + work（容器可写层数据）
+    std::error_code ec;
+    fs::remove_all(upper_dir, ec);
+    if (ec) {
+        CELL_LOG_WARN("remove upper %s failed: %s", upper_dir.c_str(),
+                      ec.message().c_str());
+    }
+    fs::remove_all(work_dir, ec);
+    if (ec) {
+        CELL_LOG_WARN("remove work %s failed: %s", work_dir.c_str(),
+                      ec.message().c_str());
+    }
+
+    CELL_LOG_INFO("overlay cleaned up: %s", merged_dir.c_str());
+}
+
 } // namespace cell::detail

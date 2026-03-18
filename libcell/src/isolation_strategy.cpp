@@ -8,6 +8,7 @@
 #include "seccomp_filter.hpp"
 
 #include <csignal>
+#include <filesystem>
 #include <sched.h>
 
 namespace cell::detail {
@@ -52,8 +53,17 @@ void PartialStrategy::setup_child(const std::string& cell_id,
 
     // 2. 文件系统
     if (!rootfs_path.empty()) {
-        MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
-                                   config.get_working_dir());
+        if (config.get_overlay()) {
+            // OverlayFS: lower=rootfs_path, upper/work/merged 用临时目录
+            std::string base = "/tmp/cell-overlay-" + cell_id;
+            MountManager::setup_overlay(
+                rootfs_path, base + "/upper", base + "/work", base + "/merged");
+            MountManager::setup_rootfs(base + "/merged", config.get_mounts(),
+                                       config.get_working_dir());
+        } else {
+            MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
+                                       config.get_working_dir());
+        }
     } else {
         if (!config.get_mounts().empty()) {
             MountManager::setup_bind_mounts(config.get_mounts());
@@ -68,8 +78,15 @@ void PartialStrategy::setup_parent(const std::string& /*cell_id*/,
     // cgroup 由 executor 统一处理
 }
 
-void PartialStrategy::cleanup(const std::string& /*cell_id*/) {
-    // cgroup 由 executor 统一清理
+void PartialStrategy::cleanup(const std::string& cell_id) {
+    // OverlayFS 清理（如果使用了 overlay）
+    std::string base = "/tmp/cell-overlay-" + cell_id;
+    std::error_code ec;
+    if (std::filesystem::exists(base, ec)) {
+        MountManager::cleanup_overlay(base + "/merged", base + "/upper",
+                                      base + "/work");
+        std::filesystem::remove_all(base, ec);
+    }
 }
 
 // ============================================================
@@ -89,8 +106,16 @@ void FullStrategy::setup_child(const std::string& cell_id,
 
     // 2. 文件系统
     if (!rootfs_path.empty()) {
-        MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
-                                   config.get_working_dir());
+        if (config.get_overlay()) {
+            std::string base = "/tmp/cell-overlay-" + cell_id;
+            MountManager::setup_overlay(
+                rootfs_path, base + "/upper", base + "/work", base + "/merged");
+            MountManager::setup_rootfs(base + "/merged", config.get_mounts(),
+                                       config.get_working_dir());
+        } else {
+            MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
+                                       config.get_working_dir());
+        }
     } else {
         if (!config.get_mounts().empty()) {
             MountManager::setup_bind_mounts(config.get_mounts());
@@ -121,6 +146,15 @@ void FullStrategy::setup_parent(const std::string& cell_id,
 void FullStrategy::cleanup(const std::string& cell_id) {
     // 网络清理
     NetworkManager::cleanup(cell_id);
+
+    // OverlayFS 清理（如果使用了 overlay）
+    std::string base = "/tmp/cell-overlay-" + cell_id;
+    std::error_code ec;
+    if (std::filesystem::exists(base, ec)) {
+        MountManager::cleanup_overlay(base + "/merged", base + "/upper",
+                                      base + "/work");
+        std::filesystem::remove_all(base, ec);
+    }
 }
 
 // ============================================================
