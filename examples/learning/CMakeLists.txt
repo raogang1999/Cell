@@ -15,3 +15,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-02/CMakeLists.txt)
     add_subdirectory(unit-02)
 endif()
+
+# Unit 03: 资源限制
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-03/CMakeLists.txt)
+    add_subdirectory(unit-03)
+endif()
