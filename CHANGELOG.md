@@ -1,5 +1,25 @@
 # Changelog
 
+## [v0.4] — Phase 5: 性能优化
+
+### 优化
+- **pidfd_open + poll**：替代 waitpid(WNOHANG) + usleep 轮询循环
+  - exec None 延迟：100ms → 0.6ms（163x 提升）
+  - 零 CPU 浪费，子进程退出即刻唤醒
+  - 含降级路径：老内核自动回退到 WNOHANG 轮询
+- **cgroup 池化复用**：`create()` 时预创建 cgroup + set_limits，`exec()` 时仅 reset + attach
+  - cgroup overhead：76ms → 33ms（2.3x 提升）
+  - CgroupBackend 新增 `reset()` 虚函数（V2: 重置 memory.peak / V1: 重置 peak + cpuacct）
+- **吞吐量提升**：5.7 → 434 exec/sec（76x）
+- CellManager::destroy() 统一清理预创建的 cgroup 目录
+
+### 新增
+- Unit 7 教程：pidfd_open 原理 + cgroup 池化设计 + benchmark 对比分析
+- Benchmark 报告更新：v0.3 → v0.4 完整对比数据
+- SOP 新增 Phase 5 任务规划
+
+---
+
 ## [v0.3] — Phase 4: 性能与可观测
 
 ### 新增
