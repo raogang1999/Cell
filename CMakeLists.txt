@@ -13,3 +13,9 @@ option(CELL_BUILD_LEARNING "Build learning examples" ON)
 if(CELL_BUILD_LEARNING)
     add_subdirectory(examples/learning)
 endif()
+
+# ---- 基准测试（可选） ----
+option(CELL_BUILD_BENCHMARKS "Build benchmarks" ON)
+if(CELL_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
+endif()
