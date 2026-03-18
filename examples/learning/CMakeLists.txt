@@ -35,3 +35,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-06/CMakeLists.txt)
     add_subdirectory(unit-06)
 endif()
+
+# Unit 07: 性能优化
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-07/CMakeLists.txt)
+    add_subdirectory(unit-07)
+endif()
