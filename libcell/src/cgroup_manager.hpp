@@ -33,6 +33,12 @@ class CgroupBackend {
     /// 读取当前内存使用（字节）
     virtual uint64_t current_memory(const std::string& cell_id) = 0;
 
+    /// 读取内存峰值（字节）
+    virtual uint64_t peak_memory(const std::string& cell_id) = 0;
+
+    /// 读取 CPU 使用时间（微秒）
+    virtual uint64_t cpu_usage(const std::string& cell_id) = 0;
+
     /// 读取当前进程数
     virtual uint32_t current_pids(const std::string& cell_id) = 0;
 
@@ -55,6 +61,8 @@ class CgroupV2Backend : public CgroupBackend {
     void freeze(const std::string& cell_id) override;
     void unfreeze(const std::string& cell_id) override;
     uint64_t current_memory(const std::string& cell_id) override;
+    uint64_t peak_memory(const std::string& cell_id) override;
+    uint64_t cpu_usage(const std::string& cell_id) override;
     uint32_t current_pids(const std::string& cell_id) override;
     bool oom_occurred(const std::string& cell_id) override;
     void destroy(const std::string& cell_id) override;
@@ -92,6 +100,8 @@ class CgroupV1Backend : public CgroupBackend {
     void freeze(const std::string& cell_id) override;
     void unfreeze(const std::string& cell_id) override;
     uint64_t current_memory(const std::string& cell_id) override;
+    uint64_t peak_memory(const std::string& cell_id) override;
+    uint64_t cpu_usage(const std::string& cell_id) override;
     uint32_t current_pids(const std::string& cell_id) override;
     bool oom_occurred(const std::string& cell_id) override;
     void destroy(const std::string& cell_id) override;

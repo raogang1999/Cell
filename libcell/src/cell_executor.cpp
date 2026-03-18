@@ -153,7 +153,8 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
 
     // 读取 cgroup 资源使用情况
     if (cgroup && !cell_id.empty()) {
-        result.usage.peak_memory_bytes = cgroup->current_memory(cell_id);
+        result.usage.peak_memory_bytes = cgroup->peak_memory(cell_id);
+        result.usage.cpu_time_us = cgroup->cpu_usage(cell_id);
     }
 
     if (timed_out) {

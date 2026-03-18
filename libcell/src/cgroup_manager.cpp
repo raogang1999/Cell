@@ -139,6 +139,34 @@ uint64_t CgroupV2Backend::current_memory(const std::string& cell_id) {
     }
 }
 
+uint64_t CgroupV2Backend::peak_memory(const std::string& cell_id) {
+    auto val = read_file_content(path(cell_id, "memory.peak"));
+    if (val.empty()) return 0;
+    try {
+        return std::stoull(val);
+    } catch (...) {
+        return 0;
+    }
+}
+
+uint64_t CgroupV2Backend::cpu_usage(const std::string& cell_id) {
+    // cpu.stat 格式: usage_usec N\nuser_usec N\nsystem_usec N\n...
+    std::ifstream f(path(cell_id, "cpu.stat"));
+    if (!f) return 0;
+    std::string line;
+    while (std::getline(f, line)) {
+        auto pos = line.find("usage_usec ");
+        if (pos != std::string::npos) {
+            try {
+                return std::stoull(line.substr(pos + 11));
+            } catch (...) {
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
 uint32_t CgroupV2Backend::current_pids(const std::string& cell_id) {
     auto val = read_file_content(path(cell_id, "pids.current"));
     if (val.empty()) return 0;
@@ -325,6 +353,21 @@ uint64_t CgroupV1Backend::current_memory(const std::string& cell_id) {
         controller_path("memory", cell_id, "memory.usage_in_bytes"));
     if (val.empty()) return 0;
     try { return std::stoull(val); } catch (...) { return 0; }
+}
+
+uint64_t CgroupV1Backend::peak_memory(const std::string& cell_id) {
+    auto val = read_file_content(
+        controller_path("memory", cell_id, "memory.max_usage_in_bytes"));
+    if (val.empty()) return 0;
+    try { return std::stoull(val); } catch (...) { return 0; }
+}
+
+uint64_t CgroupV1Backend::cpu_usage(const std::string& cell_id) {
+    // cpuacct.usage is in nanoseconds
+    auto val = read_file_content(
+        controller_path("cpuacct", cell_id, "cpuacct.usage"));
+    if (val.empty()) return 0;
+    try { return std::stoull(val) / 1000; } catch (...) { return 0; }
 }
 
 uint32_t CgroupV1Backend::current_pids(const std::string& cell_id) {
