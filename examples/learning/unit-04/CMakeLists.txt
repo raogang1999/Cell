@@ -1,0 +1,2 @@
+add_executable(u04_seccomp_basics seccomp_basics.cpp)
+add_executable(u04_strategy_demo strategy_demo.cpp)

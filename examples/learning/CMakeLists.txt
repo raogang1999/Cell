@@ -20,3 +20,13 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-03/CMakeLists.txt)
     add_subdirectory(unit-03)
 endif()
+
+# Unit 04: 安全过滤
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-04/CMakeLists.txt)
+    add_subdirectory(unit-04)
+endif()
+
+# Unit 05: 网络与状态机
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-05/CMakeLists.txt)
+    add_subdirectory(unit-05)
+endif()

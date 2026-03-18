@@ -1,0 +1,1 @@
+add_executable(u05_state_machine state_machine.cpp)
