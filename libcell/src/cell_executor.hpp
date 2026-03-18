@@ -17,13 +17,15 @@ class CellExecutor {
   public:
     /// 执行命令的完整流程（同步返回）
     /// @param cgroup 如果非空，在子进程创建后设置 cgroup 限制
+    /// @param reuse_cgroup 如果为 true，跳过 create/destroy，仅 attach+reset
     static ExecResult run(const std::string& cell_id,
                           const CellConfig& config,
                           const std::string& rootfs_path,
                           const std::string& command,
                           const std::vector<std::string>& args,
                           std::chrono::milliseconds timeout,
-                          CgroupBackend* cgroup = nullptr);
+                          CgroupBackend* cgroup = nullptr,
+                          bool reuse_cgroup = false);
 
   private:
     /// 子进程入口

@@ -246,6 +246,19 @@ void CgroupV2Backend::destroy(const std::string& cell_id) {
     }
 }
 
+void CgroupV2Backend::reset(const std::string& cell_id) {
+    // 重置 memory.peak（kernel 5.12+: 写任意值即可重置）
+    std::string peak_path = path(cell_id, "memory.peak");
+    std::ofstream peak_f(peak_path);
+    if (peak_f) {
+        peak_f << "0";
+        peak_f.flush();
+    }
+    // cpu.stat 由内核维护，无法直接重置
+    // 但重置后读取的值是累积的，调用者需在 attach 前记录基线
+    CELL_LOG_DEBUG("cgroup reset: %s", cell_id.c_str());
+}
+
 // ============================================================
 // CgroupV1Backend
 // ============================================================
@@ -412,6 +425,26 @@ void CgroupV1Backend::destroy(const std::string& cell_id) {
         }
     }
     CELL_LOG_INFO("cgroup v1 destroyed for %s", cell_id.c_str());
+}
+
+void CgroupV1Backend::reset(const std::string& cell_id) {
+    // v1: 重置 memory.max_usage_in_bytes（写 0 即可）
+    std::string peak_path =
+        controller_path("memory", cell_id, "memory.max_usage_in_bytes");
+    std::ofstream peak_f(peak_path);
+    if (peak_f) {
+        peak_f << "0";
+        peak_f.flush();
+    }
+    // cpuacct.usage: 写 0 重置
+    std::string cpu_path =
+        controller_path("cpuacct", cell_id, "cpuacct.usage");
+    std::ofstream cpu_f(cpu_path);
+    if (cpu_f) {
+        cpu_f << "0";
+        cpu_f.flush();
+    }
+    CELL_LOG_DEBUG("cgroup v1 reset: %s", cell_id.c_str());
 }
 
 // ============================================================

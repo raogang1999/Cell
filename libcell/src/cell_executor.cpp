@@ -15,6 +15,7 @@
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -83,6 +84,13 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
     ExecResult result;
     auto start = std::chrono::steady_clock::now();
 
+    // pidfd_open：获取子进程的 pollable fd，替代 waitpid 轮询
+    int pid_fd = static_cast<int>(syscall(__NR_pidfd_open, child_pid, 0));
+    if (pid_fd < 0) {
+        CELL_LOG_WARN("pidfd_open failed: %s, falling back to waitpid",
+                      strerror(errno));
+    }
+
     // 设置超时 (timerfd)
     int timer_fd = -1;
     if (timeout.count() > 0) {
@@ -95,43 +103,74 @@ ExecResult CellExecutor::wait_for_child(pid_t child_pid,
         }
     }
 
-    // poll 竞赛等待：子进程退出 vs 超时
+    // poll 竞赛等待：子进程退出 (pidfd) vs 超时 (timerfd)
     bool timed_out = false;
     int status = 0;
 
-    while (true) {
-        int ret = waitpid(child_pid, &status, WNOHANG);
-        if (ret > 0) {
-            // 子进程已退出
-            break;
-        }
-        if (ret < 0) {
-            CELL_LOG_ERROR("waitpid failed: %s", strerror(errno));
-            break;
-        }
+    if (pid_fd >= 0) {
+        // 优化路径：pidfd + poll — 零 CPU 轮询，零延迟唤醒
+        struct pollfd pfds[2];
+        nfds_t nfds = 0;
 
-        // 子进程还在运行，检查超时
+        pfds[nfds].fd = pid_fd;
+        pfds[nfds].events = POLLIN;
+        ++nfds;
+
         if (timer_fd >= 0) {
-            struct pollfd pfd{};
-            pfd.fd = timer_fd;
-            pfd.events = POLLIN;
+            pfds[nfds].fd = timer_fd;
+            pfds[nfds].events = POLLIN;
+            ++nfds;
+        }
 
-            int pret = poll(&pfd, 1, 100); // 100ms 轮询
-            if (pret > 0 && (pfd.revents & POLLIN)) {
-                // 超时！
+        int pret = poll(pfds, nfds, -1); // 阻塞等待，无 CPU 浪费
+        if (pret > 0) {
+            // 检查是否超时
+            if (nfds > 1 && (pfds[1].revents & POLLIN)) {
+                // timerfd 先触发 — 超时
                 CELL_LOG_WARN("cell child pid=%d timed out, killing",
                               child_pid);
                 kill(child_pid, SIGTERM);
-                // 等 2 秒给进程优雅退出的机会
                 usleep(2000000);
                 kill(child_pid, SIGKILL);
                 waitpid(child_pid, &status, 0);
                 timed_out = true;
-                break;
+            } else {
+                // pidfd 可读 — 子进程已退出
+                waitpid(child_pid, &status, 0);
             }
         } else {
-            // 无超时，短暂等待后重试
-            usleep(10000); // 10ms
+            // poll 错误，fallback
+            CELL_LOG_WARN("poll(pidfd) failed: %s", strerror(errno));
+            waitpid(child_pid, &status, 0);
+        }
+        close(pid_fd);
+    } else {
+        // 降级路径：pidfd_open 不可用，使用 waitpid 轮询
+        while (true) {
+            int ret = waitpid(child_pid, &status, WNOHANG);
+            if (ret > 0) break;
+            if (ret < 0) {
+                CELL_LOG_ERROR("waitpid failed: %s", strerror(errno));
+                break;
+            }
+            if (timer_fd >= 0) {
+                struct pollfd pfd{};
+                pfd.fd = timer_fd;
+                pfd.events = POLLIN;
+                int pret = poll(&pfd, 1, 100);
+                if (pret > 0 && (pfd.revents & POLLIN)) {
+                    CELL_LOG_WARN("cell child pid=%d timed out, killing",
+                                  child_pid);
+                    kill(child_pid, SIGTERM);
+                    usleep(2000000);
+                    kill(child_pid, SIGKILL);
+                    waitpid(child_pid, &status, 0);
+                    timed_out = true;
+                    break;
+                }
+            } else {
+                usleep(10000);
+            }
         }
     }
 
@@ -201,7 +240,8 @@ ExecResult CellExecutor::run(const std::string& cell_id,
                              const std::string& command,
                              const std::vector<std::string>& args,
                              std::chrono::milliseconds timeout,
-                             CgroupBackend* cgroup) {
+                             CgroupBackend* cgroup,
+                             bool reuse_cgroup) {
     CELL_LOG_INFO("exec in cell %s: %s", cell_id.c_str(), command.c_str());
 
     // 创建 stdout/stderr 管道
@@ -263,8 +303,13 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     // cgroup：设置资源限制 + 将子进程加入
     if (need_cgroup_sync) {
         close(sync_pipe[0]); // 父进程关闭读端
-        cgroup->create(cell_id);
-        cgroup->set_limits(cell_id, config.get_resources());
+        if (reuse_cgroup) {
+            // 池化复用：cgroup 目录已存在且 limits 已设置，仅 reset + attach
+            cgroup->reset(cell_id);
+        } else {
+            cgroup->create(cell_id);
+            cgroup->set_limits(cell_id, config.get_resources());
+        }
         cgroup->attach_process(cell_id, child);
         // 通知子进程：cgroup 就绪，可以开始执行
         char go = 'G';
@@ -282,12 +327,15 @@ ExecResult CellExecutor::run(const std::string& cell_id,
 
     // cgroup 清理（如果创建了的话）
     if (need_cgroup_sync) {
-        try {
-            cgroup->destroy(cell_id);
-        } catch (...) {
-            CELL_LOG_WARN("cgroup cleanup failed for %s",
-                          cell_id.c_str());
+        if (!reuse_cgroup) {
+            try {
+                cgroup->destroy(cell_id);
+            } catch (...) {
+                CELL_LOG_WARN("cgroup cleanup failed for %s",
+                              cell_id.c_str());
+            }
         }
+        // reuse_cgroup=true 时不 destroy，下次 exec 时 reset 即可
     }
 
     // 策略清理（如网络 veth pair）

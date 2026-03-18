@@ -152,6 +152,17 @@ std::string CellManager::create(const CellConfig& config) {
 
     detail::Cell cell(id, config);
 
+    // cgroup 预创建：在 create 阶段一次性完成 mkdir + set_limits
+    // exec 时仅需 reset + attach，省去反复 create/destroy 的开销
+    if (impl_->cgroup_mgr) {
+        const auto& limits = config.get_resources();
+        if (limits.memory_bytes > 0 || limits.max_pids > 0 ||
+            limits.cpu_percent > 0) {
+            impl_->cgroup_mgr->backend().create(id);
+            impl_->cgroup_mgr->backend().set_limits(id, limits);
+        }
+    }
+
     {
         std::unique_lock lock(impl_->cells_mutex);
         impl_->cells.emplace(id, std::move(cell));
@@ -198,7 +209,8 @@ ExecResult CellManager::exec(const std::string& cell_id,
 
     ExecResult result = detail::CellExecutor::run(
         cell_id, *config_ptr, impl_->opts.rootfs_path, command, args, timeout,
-        impl_->cgroup_mgr ? &impl_->cgroup_mgr->backend() : nullptr);
+        impl_->cgroup_mgr ? &impl_->cgroup_mgr->backend() : nullptr,
+        impl_->cgroup_mgr != nullptr /* reuse_cgroup: cgroup 已在 create 时预创建 */);
 
     // 更新状态为 Exited
     {
@@ -251,6 +263,15 @@ void CellManager::destroy(const std::string& cell_id) {
         kill(cell.pid(), SIGKILL);
     }
 
+    // cgroup 在 create 时预创建，destroy 时统一清理
+    if (impl_->cgroup_mgr) {
+        try {
+            impl_->cgroup_mgr->backend().destroy(cell_id);
+        } catch (...) {
+            CELL_LOG_WARN("cgroup cleanup failed for %s", cell_id.c_str());
+        }
+    }
+
     it->second.transition_to(CellState::Destroyed);
     std::string destroyed_id = it->first;
     impl_->cells.erase(it);
@@ -268,6 +289,12 @@ void CellManager::destroy_all() {
     for (auto& [id, cell] : impl_->cells) {
         if (cell.pid() > 0 && cell.state() == CellState::Running) {
             kill(cell.pid(), SIGKILL);
+        }
+        // 清理预创建的 cgroup
+        if (impl_->cgroup_mgr) {
+            try {
+                impl_->cgroup_mgr->backend().destroy(id);
+            } catch (...) {}
         }
     }
     impl_->cells.clear();

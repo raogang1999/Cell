@@ -47,6 +47,9 @@ class CgroupBackend {
 
     /// 清理：杀死残留进程 + 删除 cgroup 目录
     virtual void destroy(const std::string& cell_id) = 0;
+
+    /// 重置 cgroup 统计信息（用于池化复用，避免 destroy+create）
+    virtual void reset(const std::string& cell_id) = 0;
 };
 
 /// cgroup v2 实现
@@ -66,6 +69,7 @@ class CgroupV2Backend : public CgroupBackend {
     uint32_t current_pids(const std::string& cell_id) override;
     bool oom_occurred(const std::string& cell_id) override;
     void destroy(const std::string& cell_id) override;
+    void reset(const std::string& cell_id) override;
 
   private:
     std::string root_; // e.g. "/sys/fs/cgroup/cell"
@@ -105,6 +109,7 @@ class CgroupV1Backend : public CgroupBackend {
     uint32_t current_pids(const std::string& cell_id) override;
     bool oom_occurred(const std::string& cell_id) override;
     void destroy(const std::string& cell_id) override;
+    void reset(const std::string& cell_id) override;
 
   private:
     std::string root_;
