@@ -12,3 +12,12 @@ target_link_libraries(test_cell_lifecycle PRIVATE cell)
 # ---- cgroup 测试（需要 sudo）----
 add_executable(test_cgroup test_cgroup.cpp)
 target_link_libraries(test_cgroup PRIVATE cell)
+
+# ---- seccomp 测试（需要 sudo）----
+add_executable(test_seccomp test_seccomp.cpp)
+target_link_libraries(test_seccomp PRIVATE cell)
+
+# ---- 状态机测试（不需要 root）----
+add_executable(test_state_machine test_state_machine.cpp)
+target_link_libraries(test_state_machine PRIVATE cell)
+add_test(NAME test_state_machine COMMAND test_state_machine)
