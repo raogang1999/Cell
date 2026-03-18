@@ -1,6 +1,7 @@
 #include <cell/cell.hpp>
 #include <cell/errors.hpp>
 
+#include "cell_pool.hpp"
 #include "cgroup_manager.hpp"
 #include "cell_executor.hpp"
 #include "cell_state.hpp"
@@ -9,10 +10,13 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
+#include <unistd.h>
 #include <unordered_map>
 
 namespace cell {
@@ -25,12 +29,70 @@ struct CellManager::Impl {
     mutable std::shared_mutex cells_mutex; // §9: 读多写少
     std::atomic<uint64_t> id_counter{0};   // §9: relaxed 递增
     std::unique_ptr<detail::CgroupManager> cgroup_mgr;
+    std::unique_ptr<detail::CellPool> pool;
 
     explicit Impl(Options opts) : opts(std::move(opts)) {
         // 如果配置了 cgroup_root，初始化 CgroupManager
         if (!this->opts.cgroup_root.empty()) {
             cgroup_mgr = std::make_unique<detail::CgroupManager>(
                 this->opts.cgroup_root, this->opts.detect_cgroup_version);
+            // 清理上次崩溃残留的孤儿 cgroup
+            cleanup_orphans();
+        }
+    }
+
+    /// 扫描 cgroup_root 下的残留目录，清理孤儿进程和 cgroup
+    void cleanup_orphans() {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (!fs::exists(opts.cgroup_root, ec) ||
+            !fs::is_directory(opts.cgroup_root, ec)) {
+            return;
+        }
+
+        int cleaned = 0;
+        for (const auto& entry : fs::directory_iterator(opts.cgroup_root, ec)) {
+            if (!entry.is_directory()) continue;
+
+            std::string dir_name = entry.path().filename().string();
+            // 跳过 cgroup 控制文件
+            if (dir_name.starts_with("cgroup.")) continue;
+
+            // 检查 cgroup.procs 是否有残留进程
+            std::string procs_path = entry.path().string() + "/cgroup.procs";
+            std::ifstream procs(procs_path);
+            bool has_procs = false;
+            if (procs) {
+                std::string line;
+                while (std::getline(procs, line)) {
+                    if (!line.empty()) {
+                        has_procs = true;
+                        try {
+                            pid_t pid = std::stoi(line);
+                            if (pid > 0) {
+                                kill(pid, SIGKILL);
+                            }
+                        } catch (...) {}
+                    }
+                }
+                procs.close();
+            }
+
+            if (has_procs) {
+                usleep(50000); // 50ms 等待进程退出
+            }
+
+            // 删除 cgroup 目录
+            if (rmdir(entry.path().c_str()) == 0) {
+                ++cleaned;
+                CELL_LOG_INFO("orphan cleanup: removed %s",
+                              entry.path().c_str());
+            }
+        }
+
+        if (cleaned > 0) {
+            CELL_LOG_INFO("orphan cleanup: found %d stale cgroup dirs, "
+                          "cleaned %d", cleaned, cleaned);
         }
     }
 
@@ -48,6 +110,17 @@ CellManager::CellManager() : CellManager(Options{}) {}
 
 CellManager::CellManager(Options opts)
     : impl_(std::make_unique<Impl>(std::move(opts))) {
+    // 初始化对象池（如果配置了 pool_size）
+    if (impl_->opts.pool_size > 0) {
+        CellConfig default_config;
+        impl_->pool = std::make_unique<detail::CellPool>(
+            impl_->opts.pool_size, default_config);
+        // 预填充池
+        for (size_t i = 0; i < impl_->opts.pool_size; ++i) {
+            impl_->pool->release(impl_->generate_id());
+        }
+    }
+
     CELL_LOG_INFO("CellManager created, rootfs='%s', pool_size=%zu, cgroup='%s'",
                   impl_->opts.rootfs_path.c_str(), impl_->opts.pool_size,
                   impl_->opts.cgroup_root.c_str());
@@ -65,7 +138,14 @@ CellManager& CellManager::operator=(CellManager&&) noexcept = default;
 // ---- 公开接口 ----
 
 std::string CellManager::create(const CellConfig& config) {
-    std::string id = impl_->generate_id();
+    // 尝试从池中获取
+    std::string id;
+    if (impl_->pool) {
+        id = impl_->pool->acquire();
+    }
+    if (id.empty()) {
+        id = impl_->generate_id();
+    }
 
     CELL_LOG_INFO("creating cell id=%s, isolation=%d", id.c_str(),
                   static_cast<int>(config.get_isolation()));
@@ -172,7 +252,13 @@ void CellManager::destroy(const std::string& cell_id) {
     }
 
     it->second.transition_to(CellState::Destroyed);
+    std::string destroyed_id = it->first;
     impl_->cells.erase(it);
+
+    // 归还 ID 到池
+    if (impl_->pool) {
+        impl_->pool->release(destroyed_id);
+    }
 }
 
 void CellManager::destroy_all() {
