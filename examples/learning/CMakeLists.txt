@@ -5,3 +5,13 @@
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-00/CMakeLists.txt)
     add_subdirectory(unit-00)
 endif()
+
+# Unit 01: 进程隔离
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-01/CMakeLists.txt)
+    add_subdirectory(unit-01)
+endif()
+
+# Unit 02: 文件系统隔离
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-02/CMakeLists.txt)
+    add_subdirectory(unit-02)
+endif()
