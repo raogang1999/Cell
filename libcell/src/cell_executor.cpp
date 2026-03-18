@@ -1,0 +1,229 @@
+#include "cell_executor.hpp"
+#include "log.hpp"
+#include "mount_manager.hpp"
+#include "namespace_manager.hpp"
+
+#include <cell/errors.hpp>
+
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/timerfd.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace cell::detail {
+
+std::string CellExecutor::read_all(int fd) {
+    std::string result;
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        result.append(buf, static_cast<size_t>(n));
+    }
+    return result;
+}
+
+int CellExecutor::child_entry(const std::string& cell_id,
+                              const CellConfig& config,
+                              const std::string& rootfs_path,
+                              const std::string& command,
+                              const std::vector<std::string>& args,
+                              int stdout_fd, int stderr_fd) {
+    // 1. 重定向 stdout/stderr 到管道
+    dup2(stdout_fd, STDOUT_FILENO);
+    dup2(stderr_fd, STDERR_FILENO);
+    close(stdout_fd);
+    close(stderr_fd);
+
+    // 2. 设置 hostname
+    NamespaceManager::set_hostname("cell-" + cell_id.substr(0, 8));
+
+    // 3. 文件系统隔离
+    if (!rootfs_path.empty()) {
+        // Full: pivot_root
+        MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
+                                   config.get_working_dir());
+    } else {
+        // Partial: 只做 bind mount + remount /proc
+        if (!config.get_mounts().empty()) {
+            MountManager::setup_bind_mounts(config.get_mounts());
+        }
+        NamespaceManager::remount_proc();
+    }
+
+    // 4. 设置环境变量
+    for (const auto& [key, value] : config.get_env()) {
+        setenv(key.c_str(), value.c_str(), 1);
+    }
+
+    // 5. execvp
+    // 构建 argv 数组
+    std::vector<const char*> argv;
+    argv.push_back(command.c_str());
+    for (const auto& a : args) {
+        argv.push_back(a.c_str());
+    }
+    argv.push_back(nullptr);
+
+    execvp(command.c_str(), const_cast<char* const*>(argv.data()));
+
+    // exec 失败才会到这里
+    fprintf(stderr, "execvp(%s) failed: %s\n", command.c_str(),
+            strerror(errno));
+    return 127; // 命令未找到的标准退出码
+}
+
+ExecResult CellExecutor::wait_for_child(pid_t child_pid,
+                                        std::chrono::milliseconds timeout,
+                                        int stdout_read_fd,
+                                        int stderr_read_fd) {
+    ExecResult result;
+    auto start = std::chrono::steady_clock::now();
+
+    // 设置超时 (timerfd)
+    int timer_fd = -1;
+    if (timeout.count() > 0) {
+        timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+        if (timer_fd >= 0) {
+            struct itimerspec ts{};
+            ts.it_value.tv_sec = timeout.count() / 1000;
+            ts.it_value.tv_nsec = (timeout.count() % 1000) * 1000000;
+            timerfd_settime(timer_fd, 0, &ts, nullptr);
+        }
+    }
+
+    // poll 竞赛等待：子进程退出 vs 超时
+    bool timed_out = false;
+    int status = 0;
+
+    while (true) {
+        int ret = waitpid(child_pid, &status, WNOHANG);
+        if (ret > 0) {
+            // 子进程已退出
+            break;
+        }
+        if (ret < 0) {
+            CELL_LOG_ERROR("waitpid failed: %s", strerror(errno));
+            break;
+        }
+
+        // 子进程还在运行，检查超时
+        if (timer_fd >= 0) {
+            struct pollfd pfd{};
+            pfd.fd = timer_fd;
+            pfd.events = POLLIN;
+
+            int pret = poll(&pfd, 1, 100); // 100ms 轮询
+            if (pret > 0 && (pfd.revents & POLLIN)) {
+                // 超时！
+                CELL_LOG_WARN("cell child pid=%d timed out, killing",
+                              child_pid);
+                kill(child_pid, SIGTERM);
+                // 等 2 秒给进程优雅退出的机会
+                usleep(2000000);
+                kill(child_pid, SIGKILL);
+                waitpid(child_pid, &status, 0);
+                timed_out = true;
+                break;
+            }
+        } else {
+            // 无超时，短暂等待后重试
+            usleep(10000); // 10ms
+        }
+    }
+
+    if (timer_fd >= 0) {
+        close(timer_fd);
+    }
+
+    // 读取 stdout/stderr
+    result.stdout_data = read_all(stdout_read_fd);
+    result.stderr_data = read_all(stderr_read_fd);
+    close(stdout_read_fd);
+    close(stderr_read_fd);
+
+    // 解析退出状态
+    auto end = std::chrono::steady_clock::now();
+    result.usage.wall_time_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(end - start)
+            .count();
+
+    if (timed_out) {
+        result.reason = ExitReason::TimeoutKilled;
+        result.exit_code = -1;
+    } else if (WIFEXITED(status)) {
+        result.exit_code = WEXITSTATUS(status);
+        if (result.exit_code == 127) {
+            result.reason = ExitReason::ExecFailed;
+        } else {
+            result.reason = ExitReason::Normal;
+        }
+    } else if (WIFSIGNALED(status)) {
+        result.exit_code = -1;
+        int sig = WTERMSIG(status);
+        if (sig == SIGKILL) {
+            // 可能是 OOM 或超时（Phase 2 会区分得更准确）
+            result.reason = ExitReason::SignalKilled;
+        } else if (sig == SIGSYS) {
+            result.reason = ExitReason::SeccompKilled;
+        } else {
+            result.reason = ExitReason::SignalKilled;
+        }
+    }
+
+    return result;
+}
+
+ExecResult CellExecutor::run(const std::string& cell_id,
+                             const CellConfig& config,
+                             const std::string& rootfs_path,
+                             const std::string& command,
+                             const std::vector<std::string>& args,
+                             std::chrono::milliseconds timeout) {
+    CELL_LOG_INFO("exec in cell %s: %s", cell_id.c_str(), command.c_str());
+
+    // 创建 stdout/stderr 管道
+    int stdout_pipe[2];
+    int stderr_pipe[2];
+
+    if (pipe(stdout_pipe) < 0 || pipe(stderr_pipe) < 0) {
+        throw CellCreateError(cell_id,
+                              "pipe() failed: " + std::string(strerror(errno)));
+    }
+
+    // 确定 clone flags
+    int clone_flags = SIGCHLD;
+    auto level = config.get_isolation();
+    if (level == IsolationLevel::Partial) {
+        clone_flags |= CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS;
+    } else if (level == IsolationLevel::Full) {
+        clone_flags |=
+            CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC;
+        // CLONE_NEWNET 在 Phase 3 NetworkManager 实现后加入
+    }
+
+    // 创建隔离子进程
+    pid_t child = NamespaceManager::create_isolated_process(
+        [&]() {
+            // 关闭管道读端
+            close(stdout_pipe[0]);
+            close(stderr_pipe[0]);
+
+            return child_entry(cell_id, config, rootfs_path, command, args,
+                               stdout_pipe[1], stderr_pipe[1]);
+        },
+        clone_flags);
+
+    // 父进程：关闭管道写端
+    close(stdout_pipe[1]);
+    close(stderr_pipe[1]);
+
+    // 等待子进程完成
+    return wait_for_child(child, timeout, stdout_pipe[0], stderr_pipe[0]);
+}
+
+} // namespace cell::detail

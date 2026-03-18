@@ -17,8 +17,15 @@ target_compile_features(cell PUBLIC cxx_std_20)
 # Linux 特有链接
 target_link_libraries(cell PRIVATE pthread)
 
-# 暂时用一个占位源文件，Phase 1 替换为真正的实现
-target_sources(cell PRIVATE src/placeholder.cpp)
+# ---- 源文件 ----
+target_sources(cell PRIVATE
+    src/log.cpp
+    src/namespace_manager.cpp
+    src/mount_manager.cpp
+    src/cell_state.cpp
+    src/cell_executor.cpp
+    src/cell_manager.cpp
+)
 
 # ---- 测试 ----
 option(CELL_BUILD_TESTS "Build tests" ON)
