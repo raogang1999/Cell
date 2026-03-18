@@ -1,9 +1,11 @@
 #include "cell_executor.hpp"
 #include "cgroup_manager.hpp"
 #include "guards.hpp"
+#include "isolation_strategy.hpp"
 #include "log.hpp"
 #include "mount_manager.hpp"
 #include "namespace_manager.hpp"
+#include "seccomp_filter.hpp"
 
 #include <cell/errors.hpp>
 
@@ -41,29 +43,22 @@ int CellExecutor::child_entry(const std::string& cell_id,
     close(stdout_fd);
     close(stderr_fd);
 
-    // 2. 设置 hostname
-    NamespaceManager::set_hostname("cell-" + cell_id.substr(0, 8));
+    // 2. 通过 Strategy 执行隔离设置（hostname, mount, network, seccomp 等）
+    auto strategy = make_strategy(config.get_isolation());
+    strategy->setup_child(cell_id, config, rootfs_path);
 
-    // 3. 文件系统隔离
-    if (!rootfs_path.empty()) {
-        // Full: pivot_root
-        MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
-                                   config.get_working_dir());
-    } else {
-        // Partial: 只做 bind mount + remount /proc
-        if (!config.get_mounts().empty()) {
-            MountManager::setup_bind_mounts(config.get_mounts());
-        }
-        NamespaceManager::remount_proc();
-    }
-
-    // 4. 设置环境变量
+    // 3. 设置环境变量
     for (const auto& [key, value] : config.get_env()) {
         setenv(key.c_str(), value.c_str(), 1);
     }
 
+    // 4. Partial 隔离也可配置独立 seccomp（不限于 Full）
+    if (config.get_isolation() == IsolationLevel::Partial &&
+        config.get_seccomp() != SeccompProfile::Disabled) {
+        SeccompFilter::apply(config.get_seccomp());
+    }
+
     // 5. execvp
-    // 构建 argv 数组
     std::vector<const char*> argv;
     argv.push_back(command.c_str());
     for (const auto& a : args) {
@@ -76,7 +71,7 @@ int CellExecutor::child_entry(const std::string& cell_id,
     // exec 失败才会到这里
     fprintf(stderr, "execvp(%s) failed: %s\n", command.c_str(),
             strerror(errno));
-    return 127; // 命令未找到的标准退出码
+    return 127;
 }
 
 ExecResult CellExecutor::wait_for_child(pid_t child_pid,
@@ -217,16 +212,9 @@ ExecResult CellExecutor::run(const std::string& cell_id,
                               "pipe() failed: " + std::string(strerror(errno)));
     }
 
-    // 确定 clone flags
-    int clone_flags = SIGCHLD;
-    auto level = config.get_isolation();
-    if (level == IsolationLevel::Partial) {
-        clone_flags |= CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS;
-    } else if (level == IsolationLevel::Full) {
-        clone_flags |=
-            CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | CLONE_NEWIPC;
-        // CLONE_NEWNET 在 Phase 3 NetworkManager 实现后加入
-    }
+    // 确定 clone flags（通过 Strategy）
+    auto strategy = make_strategy(config.get_isolation());
+    int clone_flags = strategy->clone_flags();
 
     // 同步管道：父进程完成 cgroup 设置后通知子进程开始执行
     // 解决竞态：子进程必须在被加入 cgroup 之后才开始 execvp
@@ -283,6 +271,9 @@ ExecResult CellExecutor::run(const std::string& cell_id,
         close(sync_pipe[1]);
     }
 
+    // 父进程侧隔离设置（如网络 veth pair）
+    strategy->setup_parent(cell_id, child, config);
+
     // 等待子进程完成
     auto result =
         wait_for_child(child, timeout, stdout_pipe[0], stderr_pipe[0],
@@ -297,6 +288,9 @@ ExecResult CellExecutor::run(const std::string& cell_id,
                           cell_id.c_str());
         }
     }
+
+    // 策略清理（如网络 veth pair）
+    strategy->cleanup(cell_id);
 
     return result;
 }

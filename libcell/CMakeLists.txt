@@ -23,6 +23,9 @@ target_sources(cell PRIVATE
     src/namespace_manager.cpp
     src/mount_manager.cpp
     src/cgroup_manager.cpp
+    src/seccomp_filter.cpp
+    src/isolation_strategy.cpp
+    src/network_manager.cpp
     src/cell_state.cpp
     src/cell_executor.cpp
     src/cell_manager.cpp
