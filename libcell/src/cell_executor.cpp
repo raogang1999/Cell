@@ -266,7 +266,10 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     }
     if (need_userns) {
         clone_flags |= CLONE_NEWUSER;
-        CELL_LOG_INFO("rootless mode: adding CLONE_NEWUSER for cell %s",
+        // Rootless: 移除 CLONE_NEWNET（无法在 User NS 中创建网络 NS）
+        clone_flags &= ~CLONE_NEWNET;
+        CELL_LOG_INFO("rootless mode: adding CLONE_NEWUSER, "
+                      "removing CLONE_NEWNET for cell %s",
                       cell_id.c_str());
     }
 
@@ -290,25 +293,51 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     }
 
     // 创建隔离子进程
-    pid_t child = NamespaceManager::create_isolated_process(
-        [&]() {
-            // 关闭管道读端
-            close(stdout_pipe[0]);
-            close(stderr_pipe[0]);
+    auto child_lambda = [&]() {
+        // 关闭管道读端
+        close(stdout_pipe[0]);
+        close(stderr_pipe[0]);
 
-            // 如果需要 uid/gid 映射或 cgroup 同步，等待父进程完成设置
-            if (need_sync) {
-                close(sync_pipe[1]); // 关闭写端
-                char buf;
-                // 阻塞读：父进程写入一个字节表示 cgroup 就绪
-                read(sync_pipe[0], &buf, 1);
-                close(sync_pipe[0]);
+        // 如果需要 uid/gid 映射或 cgroup 同步，等待父进程完成设置
+        if (need_sync) {
+            close(sync_pipe[1]); // 关闭写端
+            char buf;
+            // 阻塞读：父进程写入一个字节表示 cgroup 就绪
+            read(sync_pipe[0], &buf, 1);
+            close(sync_pipe[0]);
+        }
+
+        return child_entry(cell_id, config, rootfs_path, command, args,
+                           stdout_pipe[1], stderr_pipe[1]);
+    };
+
+    pid_t child = -1;
+    try {
+        child = NamespaceManager::create_isolated_process(
+            child_lambda, clone_flags);
+    } catch (const CellCreateError& e) {
+        // Rootless 降级：如果 CLONE_NEWUSER clone 失败，去掉用户命名空间重试
+        if (need_userns) {
+            CELL_LOG_WARN("CLONE_NEWUSER failed (%s), "
+                          "falling back to IsolationLevel::None",
+                          e.what());
+            clone_flags = SIGCHLD; // None 模式
+            need_userns = false;
+            // 如果有 sync_pipe 且不再需要它（无 cgroup 也无 userns）
+            if (!need_cgroup_sync) {
+                need_sync = false;
+                if (sync_pipe[0] >= 0) {
+                    close(sync_pipe[0]);
+                    close(sync_pipe[1]);
+                    sync_pipe[0] = sync_pipe[1] = -1;
+                }
             }
-
-            return child_entry(cell_id, config, rootfs_path, command, args,
-                               stdout_pipe[1], stderr_pipe[1]);
-        },
-        clone_flags);
+            child = NamespaceManager::create_isolated_process(
+                child_lambda, clone_flags);
+        } else {
+            throw; // 非 rootless 错误，继续抛出
+        }
+    }
 
     // 父进程：关闭管道写端
     close(stdout_pipe[1]);
