@@ -137,6 +137,14 @@ class CgroupManager {
     /// 检测 cgroup 版本（返回 1 或 2）
     static int detect_version();
 
+    /// 探测用户委托的 cgroup 子树路径（rootless 模式）
+    /// 查找顺序：
+    ///  1. CELL_CGROUP_ROOT 环境变量
+    ///  2. /sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/cell
+    ///  3. /sys/fs/cgroup/user.slice/user-$UID.slice/cell
+    /// @returns 可写的 cgroup 路径，或空串表示未找到
+    static std::string detect_user_cgroup_root();
+
   private:
     std::unique_ptr<CgroupBackend> backend_;
 };

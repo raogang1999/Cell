@@ -481,4 +481,62 @@ CgroupManager::CgroupManager(const std::string& cgroup_root,
     }
 }
 
+std::string CgroupManager::detect_user_cgroup_root() {
+    // 1. 环境变量覆盖
+    const char* env = getenv("CELL_CGROUP_ROOT");
+    if (env && *env) {
+        std::string path(env);
+        std::error_code ec;
+        fs::create_directories(path, ec);
+        if (!ec || fs::exists(path, ec)) {
+            // 测试可写性
+            std::string test_file = path + "/.cell_write_test";
+            std::ofstream f(test_file);
+            if (f) {
+                f.close();
+                fs::remove(test_file, ec);
+                CELL_LOG_INFO("user cgroup root from env: %s", path.c_str());
+                return path;
+            }
+        }
+    }
+
+    // 2. systemd 委托的用户 cgroup
+    uid_t uid = getuid();
+    std::string uid_str = std::to_string(uid);
+
+    std::vector<std::string> candidates = {
+        "/sys/fs/cgroup/user.slice/user-" + uid_str +
+            ".slice/user@" + uid_str + ".service/cell",
+        "/sys/fs/cgroup/user.slice/user-" + uid_str + ".slice/cell",
+    };
+
+    for (const auto& candidate : candidates) {
+        // 检查父目录是否存在且可写
+        fs::path parent = fs::path(candidate).parent_path();
+        std::error_code ec;
+        if (!fs::exists(parent, ec)) continue;
+
+        // 尝试创建 cell 子目录
+        fs::create_directories(candidate, ec);
+        if (ec) continue;
+
+        // 测试可写性
+        std::string test_file = candidate + "/.cell_write_test";
+        std::ofstream f(test_file);
+        if (f) {
+            f.close();
+            fs::remove(test_file, ec);
+            CELL_LOG_INFO("user cgroup root detected: %s",
+                          candidate.c_str());
+            return candidate;
+        }
+        // 不可写，继续下一个
+    }
+
+    CELL_LOG_WARN("no writable user cgroup root found, "
+                  "cgroup will be disabled in rootless mode");
+    return "";
+}
+
 } // namespace cell::detail

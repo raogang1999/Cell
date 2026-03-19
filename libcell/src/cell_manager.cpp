@@ -34,11 +34,42 @@ struct CellManager::Impl {
     explicit Impl(Options opts) : opts(std::move(opts)) {
         // 如果配置了 cgroup_root，初始化 CgroupManager
         if (!this->opts.cgroup_root.empty()) {
-            cgroup_mgr = std::make_unique<detail::CgroupManager>(
-                this->opts.cgroup_root, this->opts.detect_cgroup_version);
-            // 清理上次崩溃残留的孤儿 cgroup
-            cleanup_orphans();
+            std::string root = this->opts.cgroup_root;
+
+            // 检查 cgroup root 是否可写
+            if (!is_cgroup_writable(root)) {
+                // 默认路径不可写，尝试用户委托的 cgroup 子树
+                CELL_LOG_WARN("cgroup root '%s' not writable, "
+                              "trying user cgroup", root.c_str());
+                root = detail::CgroupManager::detect_user_cgroup_root();
+                if (root.empty()) {
+                    CELL_LOG_WARN("cgroup disabled: no writable cgroup root");
+                } else {
+                    this->opts.cgroup_root = root;
+                }
+            }
+
+            if (!root.empty()) {
+                cgroup_mgr = std::make_unique<detail::CgroupManager>(
+                    root, this->opts.detect_cgroup_version);
+                cleanup_orphans();
+            }
         }
+    }
+
+    /// 检查 cgroup 根目录是否可写
+    static bool is_cgroup_writable(const std::string& root) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::create_directories(root, ec);
+        if (ec && !fs::exists(root, ec)) return false;
+
+        std::string test = root + "/.cell_write_test";
+        std::ofstream f(test);
+        if (!f) return false;
+        f.close();
+        fs::remove(test, ec);
+        return true;
     }
 
     /// 扫描 cgroup_root 下的残留目录，清理孤儿进程和 cgroup
