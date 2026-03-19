@@ -26,3 +26,9 @@ add_test(NAME test_state_machine COMMAND test_state_machine)
 add_executable(test_pool_resource test_pool_resource.cpp)
 target_link_libraries(test_pool_resource PRIVATE cell)
 add_test(NAME test_pool_resource COMMAND test_pool_resource)
+
+# ---- Rootless 测试（不需要 root）----
+add_executable(test_rootless test_rootless.cpp)
+target_link_libraries(test_rootless PRIVATE cell)
+add_test(NAME test_rootless COMMAND test_rootless)
+set_tests_properties(test_rootless PROPERTIES LABELS "rootless")

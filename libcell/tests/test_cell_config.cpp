@@ -36,6 +36,14 @@ void test_config_builder() {
     assert(config.get_network() == true);
     assert(config.get_overlay() == true);
 
+    // rootless builder
+    auto rl_config = CellConfig{}.rootless(RootlessMode::Auto)
+                         .uid_map(1000, 0, 1)
+                         .gid_map(1000, 0, 1);
+    assert(rl_config.get_rootless() == RootlessMode::Auto);
+    assert(rl_config.get_uid_map().host_id == 1000);
+    assert(rl_config.get_gid_map().host_id == 1000);
+
     printf("[OK] config builder\n");
 }
 
@@ -53,6 +61,8 @@ void test_config_defaults() {
     assert(config.get_seccomp() == SeccompProfile::Disabled);
     assert(config.get_network() == false);
     assert(config.get_overlay() == false);
+    assert(config.get_rootless() == RootlessMode::ForceOff);
+    assert(config.get_uid_map().range == 1);
 
     printf("[OK] config defaults\n");
 }
