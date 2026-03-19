@@ -1,6 +1,6 @@
 /// @file bench_cell.cpp
 /// @brief Cell 库性能基准测试 + 压力测试
-/// 需要 root 权限运行: sudo ./bench_cell
+/// 支持 root 和 rootless 模式运行
 ///
 /// 测试项目：
 /// B1. 容器创建延迟（无池 vs 有池）
@@ -25,6 +25,18 @@
 using namespace cell;
 using namespace std::chrono;
 using namespace std::chrono_literals;
+
+static bool g_has_cgroup = false;
+
+static bool detect_cgroup() {
+    // Try the default root cgroup path
+    if (access("/sys/fs/cgroup/cell", W_OK) == 0) return true;
+    // Check user-delegated cgroup
+    char path[256];
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/user.slice/user-%d.slice", getuid());
+    if (access(path, W_OK) == 0) return true;
+    return false;
+}
 
 // ============================================================
 // 辅助工具
@@ -86,10 +98,10 @@ static BenchResult bench_create_no_pool(int iterations) {
     result.name = "B1a. create (no pool)";
 
     CellManager::Options opts;
-    opts.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts.cgroup_root = "/sys/fs/cgroup/cell";
     opts.pool_size = 0;
     CellManager mgr(opts);
-    auto config = CellConfig().isolation(IsolationLevel::None);
+    auto config = CellConfig().isolation(IsolationLevel::None).rootless(RootlessMode::Auto);
 
     for (int i = 0; i < iterations; ++i) {
         auto t0 = steady_clock::now();
@@ -107,10 +119,10 @@ static BenchResult bench_create_with_pool(int iterations) {
     result.name = "B1b. create (pool_size=100)";
 
     CellManager::Options opts;
-    opts.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts.cgroup_root = "/sys/fs/cgroup/cell";
     opts.pool_size = 100;
     CellManager mgr(opts);
-    auto config = CellConfig().isolation(IsolationLevel::None);
+    auto config = CellConfig().isolation(IsolationLevel::None).rootless(RootlessMode::Auto);
 
     for (int i = 0; i < iterations; ++i) {
         auto t0 = steady_clock::now();
@@ -136,7 +148,7 @@ static BenchResult bench_exec_isolation(IsolationLevel level, const char* label,
     opts.cgroup_root = use_cgroup ? "/sys/fs/cgroup/cell" : "";
     CellManager mgr(opts);
 
-    auto config = CellConfig().isolation(level);
+    auto config = CellConfig().isolation(level).rootless(RootlessMode::Auto);
     if (use_cgroup) {
         config.memory_mb(64).max_pids(32);
     }
@@ -174,14 +186,14 @@ static std::vector<ResourceAccuracyResult> bench_resource_accuracy(int iteration
     std::vector<ResourceAccuracyResult> results;
 
     CellManager::Options opts;
-    opts.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts.cgroup_root = "/sys/fs/cgroup/cell";
     CellManager mgr(opts);
 
     // B3a. wall_time 精度 — sleep 0.2s 应该 ~200ms
     {
         std::vector<double> wall_samples;
         for (int i = 0; i < iterations; ++i) {
-            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(32);
+            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(32).rootless(RootlessMode::Auto);
             auto id = mgr.create(config);
             auto r = mgr.exec(id, "/bin/sleep", {"0.2"}, 10s);
             wall_samples.push_back(static_cast<double>(r.usage.wall_time_us));
@@ -202,7 +214,7 @@ static std::vector<ResourceAccuracyResult> bench_resource_accuracy(int iteration
     {
         std::vector<double> mem_samples;
         for (int i = 0; i < iterations; ++i) {
-            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(64);
+            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(64).rootless(RootlessMode::Auto);
             auto id = mgr.create(config);
             auto r = mgr.exec(id, "/bin/sh",
                               {"-c", "python3 -c 'x = bytearray(8 * 1024 * 1024); import time; time.sleep(0.1)'"}, 10s);
@@ -225,7 +237,7 @@ static std::vector<ResourceAccuracyResult> bench_resource_accuracy(int iteration
     {
         std::vector<double> cpu_samples;
         for (int i = 0; i < iterations; ++i) {
-            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(32);
+            auto config = CellConfig().isolation(IsolationLevel::Partial).memory_mb(32).rootless(RootlessMode::Auto);
             auto id = mgr.create(config);
             auto r = mgr.exec(id, "/bin/sh",
                               {"-c", "python3 -c '"
@@ -258,13 +270,14 @@ static BenchResult bench_stress_rapid_cycle(int iterations) {
     result.name = "B4. stress: create+exec+destroy";
 
     CellManager::Options opts;
-    opts.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts.cgroup_root = "/sys/fs/cgroup/cell";
     CellManager mgr(opts);
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
                       .memory_mb(32)
-                      .max_pids(16);
+                      .max_pids(16)
+                      .rootless(RootlessMode::Auto);
 
     auto total_start = steady_clock::now();
     int failures = 0;
@@ -304,13 +317,14 @@ static BenchResult bench_cgroup_overhead(int iterations) {
 
     // exec with cgroup
     CellManager::Options opts_cg;
-    opts_cg.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts_cg.cgroup_root = "/sys/fs/cgroup/cell";
     CellManager mgr_cg(opts_cg);
 
     auto config_cg = CellConfig()
                          .isolation(IsolationLevel::Partial)
                          .memory_mb(64)
-                         .max_pids(32);
+                         .max_pids(32)
+                         .rootless(RootlessMode::Auto);
 
     std::vector<double> with_cg;
     for (int i = 0; i < iterations; ++i) {
@@ -326,7 +340,7 @@ static BenchResult bench_cgroup_overhead(int iterations) {
     CellManager::Options opts_no;
     opts_no.cgroup_root = "";
     CellManager mgr_no(opts_no);
-    auto config_no = CellConfig().isolation(IsolationLevel::Partial);
+    auto config_no = CellConfig().isolation(IsolationLevel::Partial).rootless(RootlessMode::Auto);
 
     std::vector<double> without_cg;
     for (int i = 0; i < iterations; ++i) {
@@ -362,13 +376,14 @@ static BenchResult bench_cgroup_overhead(int iterations) {
 
 static void bench_throughput(int iterations) {
     CellManager::Options opts;
-    opts.cgroup_root = "/sys/fs/cgroup/cell";
+    if (g_has_cgroup) opts.cgroup_root = "/sys/fs/cgroup/cell";
     CellManager mgr(opts);
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
                       .memory_mb(32)
-                      .max_pids(16);
+                      .max_pids(16)
+                      .rootless(RootlessMode::Auto);
 
     // 预创建所有容器
     std::vector<std::string> ids;
@@ -402,10 +417,11 @@ int main() {
     printf("  Cell Library Benchmark Suite\n");
     printf("============================================================\n\n");
 
-    if (getuid() != 0) {
-        printf("ERROR: Benchmarks require root. Run with: sudo ./bench_cell\n");
-        return 1;
-    }
+    g_has_cgroup = detect_cgroup();
+    bool is_root = (getuid() == 0);
+    printf("  Mode: %s | cgroup: %s\n\n",
+           is_root ? "root" : "rootless",
+           g_has_cgroup ? "available" : "unavailable");
 
     std::vector<BenchResult> all_results;
     std::vector<ResourceAccuracyResult> accuracy_results;
@@ -439,11 +455,33 @@ int main() {
 
     // ---- B3: 资源统计精度 ----
     printf("[B3] Resource Usage Accuracy\n");
-    accuracy_results = bench_resource_accuracy(5);
-    for (const auto& r : accuracy_results) {
+    if (g_has_cgroup) {
+        accuracy_results = bench_resource_accuracy(5);
+        for (const auto& r : accuracy_results) {
+            printf("  %-38s  expected=%.0f  measured=%.0f  error=%.1f%%  (%s)\n",
+                   r.name.c_str(), r.expected, r.measured_avg,
+                   r.error_percent, r.unit.c_str());
+        }
+    } else {
+        printf("  [SKIP] cgroup unavailable — B3b/B3c memory/cpu accuracy skipped\n");
+        // Still run B3a (wall_time) which doesn't need cgroup
+        CellManager::Options opts_b3;
+        CellManager mgr_b3(opts_b3);
+        std::vector<double> wall_samples;
+        for (int i = 0; i < 5; ++i) {
+            auto config = CellConfig().isolation(IsolationLevel::Partial).rootless(RootlessMode::Auto);
+            auto id = mgr_b3.create(config);
+            auto r = mgr_b3.exec(id, "/bin/sleep", {"0.2"}, 10s);
+            wall_samples.push_back(static_cast<double>(r.usage.wall_time_us));
+            mgr_b3.destroy(id);
+        }
+        double avg = std::accumulate(wall_samples.begin(), wall_samples.end(), 0.0) / 5.0;
+        double expected = 200000.0;
+        accuracy_results.push_back({"B3a. wall_time (sleep 0.2s)", expected, avg,
+                                     std::abs(avg - expected) / expected * 100.0, "us"});
         printf("  %-38s  expected=%.0f  measured=%.0f  error=%.1f%%  (%s)\n",
-               r.name.c_str(), r.expected, r.measured_avg,
-               r.error_percent, r.unit.c_str());
+               accuracy_results.back().name.c_str(), expected, avg,
+               accuracy_results.back().error_percent, "us");
     }
     printf("\n");
 
@@ -456,9 +494,13 @@ int main() {
 
     // ---- B5: cgroup 开销 ----
     printf("[B5] cgroup Overhead per Exec\n");
-    auto b5 = bench_cgroup_overhead(20);
-    b5.print();
-    all_results.push_back(b5);
+    if (g_has_cgroup) {
+        auto b5 = bench_cgroup_overhead(20);
+        b5.print();
+        all_results.push_back(b5);
+    } else {
+        printf("  [SKIP] cgroup unavailable\n");
+    }
     printf("\n");
 
     // ---- B6: 吞吐量 ----
