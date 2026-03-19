@@ -11,12 +11,41 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unistd.h>
+#include <fstream>
+#include <filesystem>
 
 using namespace cell;
 using namespace std::chrono_literals;
 
 static int tests_passed = 0;
 static int tests_total = 0;
+
+static int tests_skipped = 0;
+
+static void skip(const char* name) {
+    tests_total++;
+    tests_skipped++;
+    printf("[SKIP] %s (no cgroup delegation)\n", name);
+}
+
+// 检测 cgroup 是否可写
+static bool has_cgroup() {
+    // 尝试默认路径
+    std::string root = "/sys/fs/cgroup/cell";
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+    std::string test = root + "/.test_write";
+    std::ofstream f(test);
+    if (f) {
+        f.close();
+        std::filesystem::remove(test, ec);
+        return true;
+    }
+    return false;
+}
+
+static bool cgroup_available = false;
 
 static void check(bool cond, const char* name) {
     tests_total++;
@@ -29,6 +58,7 @@ static void check(bool cond, const char* name) {
 }
 
 static void test_memory_limit() {
+    if (!cgroup_available) { skip("memory limit"); return; }
     // 限制 10MB 内存，尝试分配 50MB → 应该被 OOM kill
     CellManager::Options opts;
     opts.rootfs_path = "";
@@ -37,6 +67,7 @@ static void test_memory_limit() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .memory_mb(10);
 
     auto id = mgr.create(config);
@@ -58,6 +89,7 @@ static void test_memory_limit() {
 }
 
 static void test_pids_limit() {
+    if (!cgroup_available) { skip("pids limit"); return; }
     // 限制 5 个进程，尝试 fork 更多
     CellManager::Options opts;
     opts.rootfs_path = "";
@@ -66,6 +98,7 @@ static void test_pids_limit() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .max_pids(5);
 
     auto id = mgr.create(config);
@@ -85,6 +118,7 @@ static void test_pids_limit() {
 }
 
 static void test_timeout_with_cgroup() {
+    if (!cgroup_available) { skip("timeout + cgroup"); skip("timeout reason"); return; }
     // 超时 + cgroup 一起工作
     CellManager::Options opts;
     opts.rootfs_path = "";
@@ -93,6 +127,7 @@ static void test_timeout_with_cgroup() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .memory_mb(64)
                       .max_pids(10);
 
@@ -108,6 +143,7 @@ static void test_timeout_with_cgroup() {
 }
 
 static void test_normal_with_cgroup() {
+    if (!cgroup_available) { skip("normal + cgroup"); skip("stdout + cgroup"); return; }
     // 有 cgroup 限制但正常执行
     CellManager::Options opts;
     opts.rootfs_path = "";
@@ -116,6 +152,7 @@ static void test_normal_with_cgroup() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .memory_mb(64)
                       .max_pids(10);
 
@@ -138,7 +175,9 @@ static void test_no_cgroup_backward_compat() {
     CellManager mgr(opts);
 
     auto config = CellConfig()
-                      .isolation(IsolationLevel::Partial);
+                      .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
+                      .seccomp(SeccompProfile::Disabled);
 
     auto id = mgr.create(config);
 
@@ -150,7 +189,12 @@ static void test_no_cgroup_backward_compat() {
 }
 
 int main() {
-    printf("=== Phase 2 cgroup 测试 (需要 sudo) ===\n\n");
+    cgroup_available = has_cgroup();
+    printf("=== Phase 2 cgroup 测试 ===");
+    if (!cgroup_available) {
+        printf(" (rootless - cgroup 不可用, 部分测试将跳过)");
+    }
+    printf("\n\n");
 
     test_normal_with_cgroup();
     test_timeout_with_cgroup();
@@ -158,6 +202,7 @@ int main() {
     test_pids_limit();
     test_memory_limit();
 
-    printf("\n=== %d/%d 通过 ===\n", tests_passed, tests_total);
-    return tests_passed == tests_total ? 0 : 1;
+    printf("\n=== %d/%d 通过, %d 跳过 ===\n", tests_passed, tests_total,
+           tests_skipped);
+    return tests_passed + tests_skipped == tests_total ? 0 : 1;
 }

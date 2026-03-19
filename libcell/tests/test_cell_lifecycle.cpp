@@ -11,7 +11,8 @@ void test_exec_echo() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result = mgr.exec(id, "/bin/echo", {"hello", "from", "cell"});
@@ -27,7 +28,8 @@ void test_exec_hostname() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result = mgr.exec(id, "/bin/hostname", {});
@@ -44,7 +46,8 @@ void test_exec_ps() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result = mgr.exec(id, "/bin/ps", {"aux"});
@@ -59,7 +62,8 @@ void test_exec_nonexistent() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result =
@@ -77,7 +81,8 @@ void test_exec_timeout() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result =
@@ -94,7 +99,8 @@ void test_exec_exit_code() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result = mgr.exec(id, "/bin/sh", {"-c", "exit 42"});
@@ -110,7 +116,8 @@ void test_exec_stderr() {
     using namespace cell;
 
     CellManager mgr;
-    auto config = CellConfig{}.isolation(IsolationLevel::Partial);
+    auto config = CellConfig{}.isolation(IsolationLevel::Partial)
+                     .rootless(RootlessMode::Auto);
 
     auto id = mgr.create(config);
     auto result =
@@ -124,13 +131,11 @@ void test_exec_stderr() {
 }
 
 int main() {
+    printf("=== Cell 容器生命周期测试 ===\n");
     if (geteuid() != 0) {
-        fprintf(stderr,
-                "此测试需要 root 权限，请使用 sudo 运行\n");
-        return 1;
+        printf("(rootless mode - 非 root 用户)\n");
     }
-
-    printf("=== Cell 容器生命周期测试 (需要 sudo) ===\n\n");
+    printf("\n");
 
     test_exec_echo();
     test_exec_hostname();

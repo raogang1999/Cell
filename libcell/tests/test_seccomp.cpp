@@ -1,6 +1,6 @@
 /// @file test_seccomp.cpp
 /// @brief Phase 3 测试：seccomp 系统调用过滤
-/// 可以非 root 运行（seccomp 本身不需要 root，只需 prctl）
+/// rootless 模式下也可运行
 
 #include <cell/cell.hpp>
 #include <cell/config.hpp>
@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <string>
+#include <unistd.h>
 
 using namespace cell;
 using namespace std::chrono_literals;
@@ -35,6 +36,7 @@ static void test_permissive_allows_normal() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .seccomp(SeccompProfile::Permissive);
 
     auto id = mgr.create(config);
@@ -56,6 +58,7 @@ static void test_permissive_blocks_mount() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .seccomp(SeccompProfile::Permissive);
 
     auto id = mgr.create(config);
@@ -78,6 +81,7 @@ static void test_strict_allows_basic() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .seccomp(SeccompProfile::Strict);
 
     auto id = mgr.create(config);
@@ -99,6 +103,7 @@ static void test_strict_blocks_ptrace() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .seccomp(SeccompProfile::Strict);
 
     auto id = mgr.create(config);
@@ -121,6 +126,7 @@ static void test_disabled_no_filter() {
 
     auto config = CellConfig()
                       .isolation(IsolationLevel::Partial)
+                      .rootless(RootlessMode::Auto)
                       .seccomp(SeccompProfile::Disabled);
 
     auto id = mgr.create(config);
@@ -132,7 +138,11 @@ static void test_disabled_no_filter() {
 }
 
 int main() {
-    printf("=== Phase 3 seccomp 测试 (需要 sudo) ===\n\n");
+    printf("=== Phase 3 seccomp 测试 ===");
+    if (geteuid() != 0) {
+        printf(" (rootless mode)");
+    }
+    printf("\n\n");
 
     test_disabled_no_filter();
     test_permissive_allows_normal();
