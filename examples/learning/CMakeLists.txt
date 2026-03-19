@@ -40,3 +40,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-07/CMakeLists.txt)
     add_subdirectory(unit-07)
 endif()
+
+# Unit 08: Rootless 容器
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/unit-08/CMakeLists.txt)
+    add_subdirectory(unit-08)
+endif()
