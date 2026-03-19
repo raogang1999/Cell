@@ -10,6 +10,7 @@
 #include <csignal>
 #include <filesystem>
 #include <sched.h>
+#include <unistd.h>
 
 namespace cell::detail {
 
@@ -48,6 +49,10 @@ int PartialStrategy::clone_flags() const {
 void PartialStrategy::setup_child(const std::string& cell_id,
                                   const CellConfig& config,
                                   const std::string& rootfs_path) {
+    bool rootless = config.get_rootless() == RootlessMode::ForceOn ||
+                    (config.get_rootless() == RootlessMode::Auto &&
+                     getuid() != 0);
+
     // 1. hostname
     NamespaceManager::set_hostname("cell-" + cell_id.substr(0, 8));
 
@@ -59,10 +64,10 @@ void PartialStrategy::setup_child(const std::string& cell_id,
             MountManager::setup_overlay(
                 rootfs_path, base + "/upper", base + "/work", base + "/merged");
             MountManager::setup_rootfs(base + "/merged", config.get_mounts(),
-                                       config.get_working_dir());
+                                       config.get_working_dir(), rootless);
         } else {
             MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
-                                       config.get_working_dir());
+                                       config.get_working_dir(), rootless);
         }
     } else {
         if (!config.get_mounts().empty()) {
@@ -101,6 +106,10 @@ int FullStrategy::clone_flags() const {
 void FullStrategy::setup_child(const std::string& cell_id,
                                const CellConfig& config,
                                const std::string& rootfs_path) {
+    bool rootless = config.get_rootless() == RootlessMode::ForceOn ||
+                    (config.get_rootless() == RootlessMode::Auto &&
+                     getuid() != 0);
+
     // 1. hostname
     NamespaceManager::set_hostname("cell-" + cell_id.substr(0, 8));
 
@@ -111,10 +120,10 @@ void FullStrategy::setup_child(const std::string& cell_id,
             MountManager::setup_overlay(
                 rootfs_path, base + "/upper", base + "/work", base + "/merged");
             MountManager::setup_rootfs(base + "/merged", config.get_mounts(),
-                                       config.get_working_dir());
+                                       config.get_working_dir(), rootless);
         } else {
             MountManager::setup_rootfs(rootfs_path, config.get_mounts(),
-                                       config.get_working_dir());
+                                       config.get_working_dir(), rootless);
         }
     } else {
         if (!config.get_mounts().empty()) {

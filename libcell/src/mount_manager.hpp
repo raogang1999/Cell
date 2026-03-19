@@ -14,7 +14,8 @@ class MountManager {
     /// 在子进程内调用
     static void setup_rootfs(const std::string& rootfs_path,
                              const std::vector<MountEntry>& mounts,
-                             const std::string& working_dir);
+                             const std::string& working_dir,
+                             bool rootless = false);
 
     /// 只做 bind mount（无 pivot_root，用于 Partial 模式）
     /// 在子进程内调用
@@ -40,10 +41,12 @@ class MountManager {
 
   private:
     /// pivot_root 切换根文件系统
-    static void do_pivot_root(const std::string& new_root);
+    static void do_pivot_root(const std::string& new_root,
+                              bool rootless = false);
 
     /// 挂载虚拟文件系统 (proc, tmp, dev)
-    static void mount_virtual_filesystems();
+    /// @param rootless  如果为 true，使用 bind mount 替代 mknod 创建设备节点
+    static void mount_virtual_filesystems(bool rootless = false);
 };
 
 } // namespace cell::detail

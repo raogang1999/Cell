@@ -3,6 +3,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -63,7 +64,7 @@ void MountManager::setup_bind_mounts(const std::vector<MountEntry>& mounts) {
     }
 }
 
-void MountManager::mount_virtual_filesystems() {
+void MountManager::mount_virtual_filesystems(bool rootless) {
     // /proc — 由 NamespaceManager::remount_proc() 处理
 
     // /tmp — tmpfs
@@ -77,15 +78,34 @@ void MountManager::mount_virtual_filesystems() {
     if (mount("tmpfs", "/dev", "tmpfs", MS_NOSUID | MS_STRICTATIME, "mode=755,size=1m") < 0) {
         CELL_LOG_WARN("mount /dev tmpfs failed: %s", strerror(errno));
     } else {
-        // 创建基本设备节点
-        mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
-        mknod("/dev/zero", S_IFCHR | 0666, makedev(1, 5));
-        mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
-        mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9));
+        if (rootless) {
+            // Rootless: mknod 不可用，用 bind mount 从宿主绑定设备节点
+            static const char* dev_nodes[] = {
+                "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"
+            };
+            for (const char* dev : dev_nodes) {
+                // 在新 tmpfs 上创建空文件作为挂载点
+                int fd = open(dev, O_RDONLY | O_CREAT, 0666);
+                if (fd >= 0) close(fd);
+                if (mount(dev, dev, nullptr, MS_BIND, nullptr) < 0) {
+                    CELL_LOG_WARN("bind mount %s failed: %s", dev,
+                                 strerror(errno));
+                } else {
+                    CELL_LOG_DEBUG("bind mount %s (rootless)", dev);
+                }
+            }
+        } else {
+            // Root: 直接 mknod 创建设备节点
+            mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
+            mknod("/dev/zero", S_IFCHR | 0666, makedev(1, 5));
+            mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
+            mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9));
+        }
     }
 }
 
-void MountManager::do_pivot_root(const std::string& new_root) {
+void MountManager::do_pivot_root(const std::string& new_root,
+                                 bool rootless) {
     // 1. 将 new_root 设为挂载点（pivot_root 要求）
     if (mount(new_root.c_str(), new_root.c_str(), nullptr,
               MS_BIND | MS_REC, nullptr) < 0) {
@@ -109,7 +129,7 @@ void MountManager::do_pivot_root(const std::string& new_root) {
     }
 
     // 5. 挂载虚拟文件系统
-    mount_virtual_filesystems();
+    mount_virtual_filesystems(rootless);
 
     // 6. 挂载 /proc
     mkdir("/proc", 0555);
@@ -128,7 +148,8 @@ void MountManager::do_pivot_root(const std::string& new_root) {
 
 void MountManager::setup_rootfs(const std::string& rootfs_path,
                                 const std::vector<MountEntry>& mounts,
-                                const std::string& working_dir) {
+                                const std::string& working_dir,
+                                bool rootless) {
     CELL_LOG_INFO("setting up rootfs: %s", rootfs_path.c_str());
 
     // 先在 rootfs 下创建 bind mount 目标目录
@@ -157,7 +178,7 @@ void MountManager::setup_rootfs(const std::string& rootfs_path,
     }
 
     // pivot_root
-    do_pivot_root(rootfs_path);
+    do_pivot_root(rootfs_path, rootless);
 
     // 切换到工作目录
     std::error_code ec;
