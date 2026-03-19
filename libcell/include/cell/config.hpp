@@ -23,6 +23,20 @@ enum class SeccompProfile {
     Strict      // 白名单：只允许安全调用
 };
 
+/// Rootless 模式
+enum class RootlessMode {
+    Auto,     // 自动检测：非 root 时启用 User Namespace
+    ForceOn,  // 强制开启 User Namespace（即使是 root）
+    ForceOff  // 强制关闭（必须以 root 运行）
+};
+
+/// UID/GID 映射条目
+struct IdMap {
+    uint32_t host_id = 0;       // 宿主机侧 UID/GID
+    uint32_t container_id = 0;  // 容器内 UID/GID
+    uint32_t range = 1;         // 映射范围
+};
+
 /// 单个 bind mount 配置
 struct MountEntry {
     std::string host_path;
@@ -100,6 +114,23 @@ class CellConfig {
         return *this;
     }
 
+    CellConfig& rootless(RootlessMode mode = RootlessMode::Auto) {
+        rootless_ = mode;
+        return *this;
+    }
+
+    CellConfig& uid_map(uint32_t host_id, uint32_t container_id,
+                        uint32_t range = 1) {
+        uid_map_ = {host_id, container_id, range};
+        return *this;
+    }
+
+    CellConfig& gid_map(uint32_t host_id, uint32_t container_id,
+                        uint32_t range = 1) {
+        gid_map_ = {host_id, container_id, range};
+        return *this;
+    }
+
     // ---- Getter ----
     IsolationLevel get_isolation() const { return isolation_; }
     const ResourceLimits& get_resources() const { return resources_; }
@@ -111,6 +142,9 @@ class CellConfig {
     SeccompProfile get_seccomp() const { return seccomp_; }
     bool get_network() const { return network_; }
     bool get_overlay() const { return overlay_; }
+    RootlessMode get_rootless() const { return rootless_; }
+    const IdMap& get_uid_map() const { return uid_map_; }
+    const IdMap& get_gid_map() const { return gid_map_; }
 
   private:
     IsolationLevel isolation_ = IsolationLevel::Partial;
@@ -121,6 +155,9 @@ class CellConfig {
     SeccompProfile seccomp_ = SeccompProfile::Disabled;
     bool network_ = false;
     bool overlay_ = false;
+    RootlessMode rootless_ = RootlessMode::ForceOff;
+    IdMap uid_map_{};  // 默认：当前 uid → 0（容器内 root）
+    IdMap gid_map_{};  // 默认：当前 gid → 0（容器内 root）
 };
 
 } // namespace cell

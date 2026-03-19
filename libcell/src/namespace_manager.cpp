@@ -3,6 +3,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <fstream>
 #include <sched.h>
 #include <sys/mount.h>
 #include <sys/mman.h>
@@ -83,6 +84,89 @@ void NamespaceManager::remount_proc() {
     } else {
         CELL_LOG_DEBUG("remounted /proc for new PID namespace");
     }
+}
+
+void NamespaceManager::write_id_maps(pid_t child_pid,
+                                     const IdMap& uid_map,
+                                     const IdMap& gid_map) {
+    std::string pid_str = std::to_string(child_pid);
+    std::string proc_base = "/proc/" + pid_str;
+
+    // 1. 先写 setgroups deny（User NS 安全要求：必须在写 gid_map 前关闭补充组）
+    {
+        std::string setgroups_path = proc_base + "/setgroups";
+        std::ofstream f(setgroups_path);
+        if (!f) {
+            throw CellCreateError("",
+                "write setgroups deny failed: " + std::string(strerror(errno)));
+        }
+        f << "deny";
+        f.flush();
+        if (f.fail()) {
+            throw CellCreateError("", "flush setgroups deny failed");
+        }
+        CELL_LOG_DEBUG("wrote setgroups=deny for pid=%d", child_pid);
+    }
+
+    // 2. 写 uid_map: "container_id host_id range"
+    {
+        std::string uid_map_path = proc_base + "/uid_map";
+        std::ofstream f(uid_map_path);
+        if (!f) {
+            throw CellCreateError("",
+                "open uid_map failed: " + std::string(strerror(errno)));
+        }
+        f << uid_map.container_id << " " << uid_map.host_id
+          << " " << uid_map.range;
+        f.flush();
+        if (f.fail()) {
+            throw CellCreateError("", "write uid_map failed");
+        }
+        CELL_LOG_DEBUG("wrote uid_map: %u %u %u for pid=%d",
+                       uid_map.container_id, uid_map.host_id,
+                       uid_map.range, child_pid);
+    }
+
+    // 3. 写 gid_map
+    {
+        std::string gid_map_path = proc_base + "/gid_map";
+        std::ofstream f(gid_map_path);
+        if (!f) {
+            throw CellCreateError("",
+                "open gid_map failed: " + std::string(strerror(errno)));
+        }
+        f << gid_map.container_id << " " << gid_map.host_id
+          << " " << gid_map.range;
+        f.flush();
+        if (f.fail()) {
+            throw CellCreateError("", "write gid_map failed");
+        }
+        CELL_LOG_DEBUG("wrote gid_map: %u %u %u for pid=%d",
+                       gid_map.container_id, gid_map.host_id,
+                       gid_map.range, child_pid);
+    }
+
+    CELL_LOG_INFO("uid/gid maps written for pid=%d", child_pid);
+}
+
+bool NamespaceManager::detect_userns_support() {
+    // 尝试 unshare(CLONE_NEWUSER), 成功则支持
+    // 在子进程中做，避免影响当前进程
+    pid_t pid = fork();
+    if (pid < 0) {
+        CELL_LOG_WARN("detect_userns_support: fork failed: %s",
+                      strerror(errno));
+        return false;
+    }
+    if (pid == 0) {
+        // 子进程：尝试 unshare
+        _exit(unshare(CLONE_NEWUSER) == 0 ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    bool supported = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    CELL_LOG_INFO("user namespace support: %s", supported ? "yes" : "no");
+    return supported;
 }
 
 } // namespace cell::detail

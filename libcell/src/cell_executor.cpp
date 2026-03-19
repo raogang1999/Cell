@@ -257,8 +257,21 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     auto strategy = make_strategy(config.get_isolation());
     int clone_flags = strategy->clone_flags();
 
-    // 同步管道：父进程完成 cgroup 设置后通知子进程开始执行
-    // 解决竞态：子进程必须在被加入 cgroup 之后才开始 execvp
+    // Rootless: 判断是否需要 CLONE_NEWUSER
+    bool need_userns = false;
+    if (config.get_rootless() == RootlessMode::ForceOn) {
+        need_userns = true;
+    } else if (config.get_rootless() == RootlessMode::Auto) {
+        need_userns = (getuid() != 0);
+    }
+    if (need_userns) {
+        clone_flags |= CLONE_NEWUSER;
+        CELL_LOG_INFO("rootless mode: adding CLONE_NEWUSER for cell %s",
+                      cell_id.c_str());
+    }
+
+    // 同步管道：父进程完成 uid/gid 映射 + cgroup 设置后通知子进程开始执行
+    // 解决竞态：子进程必须在 id maps 写入和 cgroup 加入之后才开始 execvp
     int sync_pipe[2] = {-1, -1};
     bool need_cgroup_sync = false;
     if (cgroup) {
@@ -266,7 +279,8 @@ ExecResult CellExecutor::run(const std::string& cell_id,
         need_cgroup_sync = limits.memory_bytes > 0 ||
                            limits.max_pids > 0 || limits.cpu_percent > 0;
     }
-    if (need_cgroup_sync) {
+    bool need_sync = need_cgroup_sync || need_userns;
+    if (need_sync) {
         if (pipe(sync_pipe) < 0) {
             close(stdout_pipe[0]); close(stdout_pipe[1]);
             close(stderr_pipe[0]); close(stderr_pipe[1]);
@@ -282,8 +296,8 @@ ExecResult CellExecutor::run(const std::string& cell_id,
             close(stdout_pipe[0]);
             close(stderr_pipe[0]);
 
-            // 如果需要 cgroup 同步，等待父进程完成设置
-            if (need_cgroup_sync) {
+            // 如果需要 uid/gid 映射或 cgroup 同步，等待父进程完成设置
+            if (need_sync) {
                 close(sync_pipe[1]); // 关闭写端
                 char buf;
                 // 阻塞读：父进程写入一个字节表示 cgroup 就绪
@@ -300,18 +314,38 @@ ExecResult CellExecutor::run(const std::string& cell_id,
     close(stdout_pipe[1]);
     close(stderr_pipe[1]);
 
-    // cgroup：设置资源限制 + 将子进程加入
-    if (need_cgroup_sync) {
+    // cgroup + rootless：设置资源限制 + uid/gid 映射 + 将子进程加入
+    if (need_sync) {
         close(sync_pipe[0]); // 父进程关闭读端
-        if (reuse_cgroup) {
-            // 池化复用：cgroup 目录已存在且 limits 已设置，仅 reset + attach
-            cgroup->reset(cell_id);
-        } else {
-            cgroup->create(cell_id);
-            cgroup->set_limits(cell_id, config.get_resources());
+
+        // Rootless: 写入 uid/gid 映射（必须在 cgroup attach 之前）
+        if (need_userns) {
+            IdMap uid_map = config.get_uid_map();
+            IdMap gid_map = config.get_gid_map();
+            // 默认映射：当前 uid/gid → 0（容器内 root）
+            if (uid_map.range == 1 && uid_map.host_id == 0 &&
+                uid_map.container_id == 0) {
+                uid_map.host_id = getuid();
+            }
+            if (gid_map.range == 1 && gid_map.host_id == 0 &&
+                gid_map.container_id == 0) {
+                gid_map.host_id = getgid();
+            }
+            NamespaceManager::write_id_maps(child, uid_map, gid_map);
         }
-        cgroup->attach_process(cell_id, child);
-        // 通知子进程：cgroup 就绪，可以开始执行
+
+        if (need_cgroup_sync) {
+            if (reuse_cgroup) {
+                // 池化复用：cgroup 目录已存在且 limits 已设置，仅 reset + attach
+                cgroup->reset(cell_id);
+            } else {
+                cgroup->create(cell_id);
+                cgroup->set_limits(cell_id, config.get_resources());
+            }
+            cgroup->attach_process(cell_id, child);
+        }
+
+        // 通知子进程：uid/gid 映射 + cgroup 就绪，可以开始执行
         char go = 'G';
         write(sync_pipe[1], &go, 1);
         close(sync_pipe[1]);
