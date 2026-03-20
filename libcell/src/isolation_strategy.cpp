@@ -8,6 +8,7 @@
 #include "seccomp_filter.hpp"
 
 #include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <sched.h>
 #include <unistd.h>
@@ -74,6 +75,13 @@ void PartialStrategy::setup_child(const std::string& cell_id,
             MountManager::setup_bind_mounts(config.get_mounts());
         }
         NamespaceManager::remount_proc();
+
+        // 无 rootfs 时也需要切换工作目录
+        auto wd = config.get_working_dir();
+        if (!wd.empty() && chdir(wd.c_str()) < 0) {
+            CELL_LOG_WARN("chdir(%s) failed: %s", wd.c_str(),
+                         strerror(errno));
+        }
     }
 }
 
@@ -130,6 +138,13 @@ void FullStrategy::setup_child(const std::string& cell_id,
             MountManager::setup_bind_mounts(config.get_mounts());
         }
         NamespaceManager::remount_proc();
+
+        // 无 rootfs 时也需要切换工作目录
+        auto wd = config.get_working_dir();
+        if (!wd.empty() && chdir(wd.c_str()) < 0) {
+            CELL_LOG_WARN("chdir(%s) failed: %s", wd.c_str(),
+                         strerror(errno));
+        }
     }
 
     // 3. 网络（容器侧）
