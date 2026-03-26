@@ -1,0 +1,33 @@
+{
+  "version": 6,
+  "include": [
+    "CMakePresets.json"
+  ],
+  "configurePresets": [
+    {
+      "name": "user-debug",
+      "inherits": "linux-gcc-debug",
+      "displayName": "User Local Debug",
+      "description": "Local user preset for Linux debug builds.",
+      "binaryDir": "${sourceDir}/build/user-debug",
+      "environment": {
+        "CMAKE_BUILD_PARALLEL_LEVEL": "16"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "user-build-debug",
+      "configurePreset": "user-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "user-test-debug",
+      "configurePreset": "user-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
